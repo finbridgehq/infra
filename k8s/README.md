@@ -152,12 +152,60 @@ acceso (HMAC). No se usa el SMTP de ACS porque exige registrar una app de Entra,
 universidad no lo permite. Sin la capa, todo va a Mailpit como en local. El dominio administrado
 tiene límites de envío bajos: sirve para la demo, no para producción.
 
+### Push (Firebase Cloud Messaging)
+
+Si el `.env` de vankoo-infra trae la cuenta de servicio de Firebase (`FIREBASE_PROJECT_ID`,
+`FIREBASE_CLIENT_EMAIL` y `FIREBASE_PRIVATE_KEY`, con los saltos de línea de la clave escritos como
+`\n`), `aks-deploy.sh` pone `PUSH_PROVIDER=firebase` en `vankoo-deploy` y las tres claves en
+`vankoo-secrets`. Notification envía entonces los avisos por FCM a la app Android, que registra su
+dispositivo al iniciar sesión. Si no las trae, los push solo se escriben en el log. El secreto de
+los topics sale de `NOTIFICATION_PUSH_TOPIC_SECRET` si existe. iOS necesita además APNs (cuenta de
+Apple Developer).
+
+### KYC del inversionista (función DNI)
+
+Si existe la capa `terraform/functions` (la función serverless de verificación de DNI, en Azure
+Functions), `aks-deploy.sh` lee su URL de Terraform y su clave con `az functionapp keys list` (sin
+imprimirla), y Profile verifica el DNI de cada inversionista al completar su perfil: `VERIFIED`
+si el DNI existe y los nombres coinciden, rechazo con el motivo si no (`NOT_FOUND`,
+`NAME_MISMATCH`), y revisión manual si la función no responde. La función tiene que estar
+encendida (`az functionapp start`).
+
+**Fuente de datos.** Desde el 25 nov 2026 la función consulta **API Perú** (`dni_provider =
+apiperu`, token en el `.env` como `APIPERU_TOKEN`; ver `docs/funciones-serverless.md`):
+
+```bash
+# desde vankoo-infra; el token se lee del .env sin imprimirlo
+bash -c 'source scripts/aks/lib.sh; export TF_VAR_apiperu_token="$(env_value .env APIPERU_TOKEN)";
+         setup_terraform_env; tf_apply functions -var dni_provider=apiperu'
+```
+
+- **Con datos reales:** solo se verifica un DNI real con el nombre de su titular. Para la demo,
+  usar el DNI de alguien del equipo que lo acepte; no probar números «inventados», que pueden ser
+  de personas reales.
+- **Plan gratuito:** 100 consultas al mes.
+- **Cuidado:** un `azure-deploy.sh` (o un `tf_apply functions`) sin esas variables devuelve la
+  función a `fake`, con los DNIs de demostración (`12345678` = «Juan Carlos» / «Pérez Gómez»).
+
+### Licencia de Axon Server
+
+La imagen de Axon Server sin licencia se apaga a las 12 horas. En AKS se conecta a Axoniq
+Platform, que le da y le renueva la licencia: el valor `<environment-id>:<access-token>` (en
+platform.axoniq.io, guía de Axon Server con «Platform connection» y el token del espacio de
+trabajo) va en el `.env` como `AXONIQ_PLATFORM_AUTHENTICATION`, y `aks-deploy.sh` lo pone en
+`vankoo-secrets`. Aun sin licencia, los datos de Axon (control, eventos y registro) están en su
+disco y sobreviven al reinicio.
+
 ### Stripe en AKS
 
-El webhook de prueba llega con `stripe listen --forward-to https://vankoo-finbridge.centralus.cloudapp.azure.com/finance/api/v1/payment-providers/stripe/webhooks`.
-Su `whsec` tiene que ir en `vankoo-secrets` (`STRIPE_WEBHOOK_SECRET`), seguido de
-`kubectl -n vankoo rollout restart deploy/finance-service`. `aks-deploy.sh` lo vuelve a poner
-con el valor del `.env`.
+Stripe avisa de los pagos directamente a AKS: el endpoint de webhook está registrado en la cuenta
+de prueba de Stripe de Vankoo, apuntando a
+`https://<host>/finance/api/v1/payment-providers/stripe/webhooks` (un Ingress aparte que quita el
+prefijo `/finance`) con los eventos `checkout.session.completed`, `…async_payment_succeeded`,
+`…async_payment_failed` y `…expired`. Su secreto de firma va en el `.env` como
+`AKS_STRIPE_WEBHOOK_SECRET`, y `aks-deploy.sh` lo pone en `vankoo-secrets` como
+`STRIPE_WEBHOOK_SECRET` (el `STRIPE_WEBHOOK_SECRET` del `.env` es el de `stripe listen`, solo para
+el compose local). No hace falta ninguna máquina reenviando eventos.
 
 ### Validado en AKS (24 nov 2026)
 
