@@ -1,0 +1,39 @@
+name: Kubernetes manifest validation
+
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'k8s/**'
+      - '.github/workflows/k8s.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate ${{ matrix.overlay }} overlay
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        overlay: [local, azure]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install kubeconform
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location \
+            https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz \
+            | tar -xz -C /usr/local/bin kubeconform
+          kubeconform -v
+
+      - name: Render and validate ${{ matrix.overlay }} manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          kubectl kustomize "k8s/overlays/${{ matrix.overlay }}" \
+            | kubeconform -strict -ignore-missing-schemas -summary

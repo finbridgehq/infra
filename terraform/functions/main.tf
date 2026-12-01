@@ -34,6 +34,15 @@ locals {
 # Azure Functions guarda aquí su estado interno (claves, coordinación del host)
 # y, en Flex, el paquete de código desplegado.
 # 24 caracteres como máximo, solo minúsculas y números.
+#
+# Riesgo aceptado (Trivy AVD-AZU-0012): la cuenta no restringe la red. En Flex
+# Consumption sin red virtual, el host de la función y el despliegue llegan a ella por
+# su endpoint público, así que con default_action = "Deny" la función no arrancaría.
+# Controles: acceso solo con la clave de la cuenta, TLS 1.2 mínimo y sin blobs
+# públicos; la cuenta no guarda datos personales (solo las claves de la función y el
+# paquete de código). Motivo y plan para producción: «Riesgos aceptados» en
+# docs/funciones-serverless.md.
+#trivy:ignore:AVD-AZU-0012
 resource "azurerm_storage_account" "functions" {
   name                            = "vankoofn${local.suffix}"
   resource_group_name             = data.azurerm_resource_group.vankoo.name
@@ -95,14 +104,25 @@ resource "azurerm_function_app_flex_consumption" "dni_verification" {
     application_insights_connection_string = azurerm_application_insights.functions.connection_string
   }
 
-  app_settings = {
-    # El host guarda aquí las claves de la función (x-functions-key).
-    AzureWebJobsStorage = azurerm_storage_account.functions.primary_connection_string
-    # La función lee estas variables en dni_verification/infrastructure/settings.py.
-    DNI_PROVIDER          = var.dni_provider
-    ELDNI_BASE_URL        = "https://eldni.com"
-    ELDNI_TIMEOUT_SECONDS = "8"
-    ELDNI_RETRIES         = "1"
+  app_settings = merge(
+    {
+      # El host guarda aquí las claves de la función (x-functions-key).
+      AzureWebJobsStorage = azurerm_storage_account.functions.primary_connection_string
+      # La función lee estas variables en dni_verification/infrastructure/settings.py.
+      DNI_PROVIDER          = var.dni_provider
+      ELDNI_BASE_URL        = "https://eldni.com"
+      ELDNI_TIMEOUT_SECONDS = "8"
+      ELDNI_RETRIES         = "1"
+    },
+    # El token solo se publica si se pasó: sin él no aparece ningún ajuste vacío en el plan.
+    var.apiperu_token == "" ? {} : { APIPERU_TOKEN = var.apiperu_token },
+  )
+
+  lifecycle {
+    precondition {
+      condition     = var.dni_provider != "apiperu" || var.apiperu_token != ""
+      error_message = "Con dni_provider = \"apiperu\" hace falta el token: exporta TF_VAR_apiperu_token."
+    }
   }
 
   tags = {

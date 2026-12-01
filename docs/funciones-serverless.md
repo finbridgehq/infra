@@ -80,6 +80,56 @@ consumo más reciente de Azure Functions: el mismo producto, código y disparado
 por ejecución), con otro tipo de plan (`FC1`) y otra cuota. Cambia la capa Terraform y el paso de despliegue; el código
 de la función no cambia.
 
+## Verificación real en la nube: API Perú (opcional)
+
+Como el scraping de eldni.com no funciona desde Azure, la función admite una tercera fuente: la API REST de
+[API Perú](https://apiperu.pe) (`dni_provider = "apiperu"`). Es una API con token, pensada para llamarse desde
+servidores. Solo recibe el DNI (nunca los nombres declarados) y devuelve los nombres, que la función compara por su
+cuenta. Por defecto la capa sigue en `fake`: el token es un secreto y el plan gratuito son 100 consultas al mes.
+
+Para activarla (con la función encendida; si el Function App está detenido hay que arrancarlo antes de probar):
+
+```bash
+export TF_VAR_apiperu_token='<token>'   # no lo escribas en ningún archivo versionado
+source scripts/azure/lib.sh && setup_terraform_env && tf_apply functions -var dni_provider=apiperu
+```
+
+- **Sin token no se puede elegir `apiperu`:** el plan falla con un mensaje claro (precondición en `main.tf`).
+- **Es declarativo.** Si después alguien ejecuta `azure-deploy.sh` sin esas variables, la capa vuelve a `fake` y quita el
+  token del Function App. Es el comportamiento seguro por defecto, pero conviene saberlo.
+- **El token queda en el estado remoto** de Terraform (cuenta de almacenamiento del grupo), marcado como sensible, y no
+  aparece en los planes.
+- Su proveedor no declara públicamente el origen de los datos de DNI ni su identidad legal: se considera una fuente
+  para demostraciones, no para producción.
+
+## Riesgos aceptados
+
+### La cuenta de almacenamiento de la función no restringe la red (Trivy AVD-AZU-0012, CRITICAL)
+
+**Qué se acepta.** La cuenta `vankoofn…` de la capa `functions` acepta conexiones desde cualquier red: no tiene
+`network_rules` con `default_action = "Deny"`. Trivy lo marca como CRITICAL. La línea `#trivy:ignore:AVD-AZU-0012`
+de `terraform/functions/main.tf` lo excluye **solo para ese recurso**: cualquier otra cuenta de almacenamiento que se
+cree seguirá vigilada por la regla.
+
+**Por qué.** En Flex Consumption el host de la función lee y escribe esa cuenta (sus claves y el paquete de código), y
+el despliegue de GitHub Actions publica ahí el código. Sin red virtual, esos accesos llegan por el endpoint público:
+denegar el tráfico dejaría la función sin arrancar y sin poder desplegarse. Restringirlo exige integrar la función en
+una red virtual (subred delegada, service endpoint de Storage y reglas por subred), y hoy ninguna capa de Vankoo usa
+redes virtuales. Para un entorno académico ese cambio de arquitectura no compensa frente a lo que protege.
+
+**Qué lo mitiga.**
+- Sin la clave de la cuenta no se puede leer ni escribir nada. La clave solo la tienen el estado remoto de Terraform y la
+  configuración del Function App.
+- TLS 1.2 mínimo y sin blobs públicos (`allow_nested_items_to_be_public = false`).
+- La cuenta no guarda datos personales: la función no persiste ningún DNI ni nombre.
+
+**Plan para producción.**
+1. Integrar la función en una red virtual (subred delegada para Flex Consumption).
+2. Poner `network_rules` con `default_action = "Deny"` y permitir solo esa subred (service endpoint), o usar private
+   endpoints.
+3. Pasar de la clave de la cuenta a una identidad administrada (`storage_authentication_type`) y desactivar las claves
+   compartidas.
+
 ## Limitaciones conocidas
 
 - **eldni.com no responde a las peticiones que salen de Azure.** Al desplegar la función en Central US, la consulta
@@ -89,7 +139,7 @@ de la función no cambia.
   defecto en `terraform/functions`), con DNIs de demostración, y el scraping real se demuestra desde local. La
   arquitectura lo previó: la fuente está detrás de un puerto intercambiable, y el error 502 informa el motivo del fallo
   (`reason`), lo que permitió diagnosticarlo en minutos. Para reintentar con la fuente real (otra región, otra IP de
-  salida): `-var dni_provider=eldni`.
+  salida): `-var dni_provider=eldni`. La alternativa para una verificación real en la nube es API Perú (ver arriba).
 - eldni.com **no es la fuente oficial de RENIEC**: puede tener errores o cambiar su HTML. Mitigado con el puerto
   intercambiable, el proveedor `fake` y la regla de fallar hacia revisión manual.
 - Los fixtures HTML son respuestas reales de eldni.com (capturadas en noviembre de 2026, con los datos personales
